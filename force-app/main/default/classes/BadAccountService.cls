@@ -1,0 +1,13 @@
+public class BadAccountService {
+
+	public static void updateAccounts() {
+
+        List<Account> accs = [SELECT Id, Name FROM Account];
+
+        for(Account a : accs){
+            update a;
+        }
+
+    }    
+
+}
