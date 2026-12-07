@@ -37,4 +37,9 @@ jobs:
         run: sf plugins install code-analyzer
 
       - name: Run Analysis
-        run: sf code-analyzer run --workspace .
+  run: |
+    sf code-analyzer run \
+      --workspace . \
+      --severity-threshold 2 .
+
+    
