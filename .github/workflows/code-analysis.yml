@@ -1,11 +1,9 @@
 name: Salesforce Code Analysis
-
 on:
   push:
     branches:
       - main
   pull_request:
-
 jobs:
   analyze:
     runs-on: ubuntu-latest
@@ -41,3 +39,7 @@ jobs:
           sf code-analyzer run \
             --workspace . \
             --severity-threshold 2
+
+      - name: Validate Naming convention 
+        shell: pwsh
+        run: ./scripts/validate-naming.ps1 
