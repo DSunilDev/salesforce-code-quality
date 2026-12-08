@@ -36,10 +36,6 @@ jobs:
       - name: Install Code Analyzer
         run: sf plugins install code-analyzer
 
-      - name: Validate Naming Convention
-        shell: pwsh
-        run: ./scripts/validate-naming.ps1
-
       - name: Generate Analysis Report
         run: |
           sf code-analyzer run \
@@ -51,6 +47,10 @@ jobs:
         with:
           name: code-analysis-report
           path: results.html
+
+      - name: Validate Naming Convention
+        shell: pwsh
+        run: ./scripts/validate-naming.ps1
 
       - name: Enforce Quality Gate
         run: |
