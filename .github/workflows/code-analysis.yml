@@ -1,9 +1,11 @@
 name: Salesforce Code Analysis
+
 on:
   push:
     branches:
       - main
   pull_request:
+
 jobs:
   analyze:
     runs-on: ubuntu-latest
@@ -34,12 +36,24 @@ jobs:
       - name: Install Code Analyzer
         run: sf plugins install code-analyzer
 
-      - name: Run Analysis
+      - name: Validate Naming Convention
+        shell: pwsh
+        run: ./scripts/validate-naming.ps1
+
+      - name: Generate Analysis Report
+        run: |
+          sf code-analyzer run \
+            --workspace . \
+            --output-file results.html
+
+      - name: Upload Analysis Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-analysis-report
+          path: results.html
+
+      - name: Enforce Quality Gate
         run: |
           sf code-analyzer run \
             --workspace . \
             --severity-threshold 2
-
-      - name: Validate Naming convention 
-        shell: pwsh
-        run: ./scripts/validate-naming.ps1 
