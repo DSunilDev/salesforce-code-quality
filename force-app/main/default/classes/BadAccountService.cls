@@ -11,3 +11,5 @@ public class BadAccountService {
     }    
 
 }
+
+// Testing Salesforce Code Analyzer on feature branch
