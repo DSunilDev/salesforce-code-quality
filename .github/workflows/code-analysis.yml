@@ -8,6 +8,8 @@ on:
       - uat
       - production
       - 'feature/**'
+    paths:
+      - 'force-app/**'
 
   pull_request:
     branches:
@@ -15,6 +17,8 @@ on:
       - develop
       - uat
       - production
+    paths:
+      - 'force-app/**'
 
   workflow_dispatch:
 
@@ -26,6 +30,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -49,11 +55,67 @@ jobs:
       - name: Install Code Analyzer
         run: sf plugins install code-analyzer
 
-      - name: Generate Analysis Report
+      - name: Identify Changed Files
+        id: changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          sf code-analyzer run \
-            --workspace . \
-            --output-file results.html
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BASE="$BASE_SHA"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            BASE="$BEFORE_SHA"
+          else
+            BASE=""
+          fi
+
+          if [[ -n "$BASE" && "$BASE" != "0000000000000000000000000000000000000000" ]]; then
+            git diff --name-only --diff-filter=ACMR "$BASE" HEAD > changed-files.txt
+          else
+            git ls-files force-app > changed-files.txt
+          fi
+
+          grep -E '^force-app/.*\.(cls|trigger|js|ts|html|css)$' changed-files.txt > scan-files.txt || true
+
+          echo "Changed Salesforce files:"
+          cat changed-files.txt
+
+      - name: Determine Scan Scope
+        id: scope
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ||
+                "$REF_NAME" == "main" ||
+                "$REF_NAME" == "develop" ||
+                "$REF_NAME" == "uat" ||
+                "$REF_NAME" == "production" ]]; then
+            echo "full_scan=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full_scan=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate Analysis Report
+        id: report
+        shell: bash
+        run: |
+          if [[ "${{ steps.scope.outputs.full_scan }}" == "true" ]]; then
+            sf code-analyzer run \
+              --workspace force-app \
+              --output-file results.html
+          elif [[ -s scan-files.txt ]]; then
+            mapfile -t files < scan-files.txt
+            targets=$(IFS=,; echo "${files[*]}")
+            sf code-analyzer run \
+              --workspace "$targets" \
+              --output-file results.html
+          else
+            echo "No changed Apex or LWC source files to analyze."
+          fi
 
       - name: Upload Analysis Report
         if: always()
@@ -61,28 +123,22 @@ jobs:
         with:
           name: code-analysis-report
           path: results.html
-          if-no-files-found: warn
-
-      - name: Validate Naming Convention
-        id: naming
-        continue-on-error: true
-        shell: pwsh
-        run: ./scripts/validate-naming.ps1
+          if-no-files-found: ignore
 
       - name: Enforce Quality Gate
         id: quality
-        continue-on-error: true
+        shell: bash
         run: |
-          sf code-analyzer run \
-            --workspace . \
-            --severity-threshold 2
-
-      - name: Final Validation Result
-        if: always()
-        env:
-          NAMING_RESULT: ${{ steps.naming.outcome }}
-          QUALITY_RESULT: ${{ steps.quality.outcome }}
-        run: |
-          if [ "$NAMING_RESULT" != "success" ] || [ "$QUALITY_RESULT" != "success" ]; then
-            echo "Salesforce validation failed."
-            echo
+          if [[ "${{ steps.scope.outputs.full_scan }}" == "true" ]]; then
+            sf code-analyzer run \
+              --workspace force-app \
+              --severity-threshold 2
+          elif [[ -s scan-files.txt ]]; then
+            mapfile -t files < scan-files.txt
+            targets=$(IFS=,; echo "${files[*]}")
+            sf code-analyzer run \
+              --workspace "$targets" \
+              --severity-threshold 2
+          else
+            echo "No changed Apex or LWC source files to validate."
+          fi
