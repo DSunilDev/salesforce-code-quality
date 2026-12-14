@@ -7,7 +7,6 @@ on:
       - develop
       - uat
       - production
-      - 'feature/**'
     paths:
       - 'force-app/**'
 
@@ -64,7 +63,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            BASE="$BASE_SHA"
+            BASE=$(git merge-base "$BASE_SHA" HEAD)
           elif [[ "$EVENT_NAME" == "push" ]]; then
             BASE="$BEFORE_SHA"
           else
@@ -86,14 +85,10 @@ jobs:
         id: scope
         shell: bash
         env:
-          REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ||
-                "$REF_NAME" == "main" ||
-                "$REF_NAME" == "develop" ||
-                "$REF_NAME" == "uat" ||
-                "$REF_NAME" == "production" ]]; then
+          if [[ "$EVENT_NAME" == "push" ||
+                "$EVENT_NAME" == "workflow_dispatch" ]]; then
             echo "full_scan=true" >> "$GITHUB_OUTPUT"
           else
             echo "full_scan=false" >> "$GITHUB_OUTPUT"
@@ -104,15 +99,23 @@ jobs:
         shell: bash
         run: |
           if [[ "${{ steps.scope.outputs.full_scan }}" == "true" ]]; then
+
             sf code-analyzer run \
               --workspace force-app \
               --output-file results.html
+
           elif [[ -s scan-files.txt ]]; then
+
             mapfile -t files < scan-files.txt
-            targets=$(IFS=,; echo "${files[*]}")
+
+            for file in "${files[@]}"; do
+              args+=(--workspace "$file")
+            done
+
             sf code-analyzer run \
-              --workspace "$targets" \
+              "${args[@]}" \
               --output-file results.html
+
           else
             echo "No changed Apex or LWC source files to analyze."
           fi
@@ -130,15 +133,23 @@ jobs:
         shell: bash
         run: |
           if [[ "${{ steps.scope.outputs.full_scan }}" == "true" ]]; then
+
             sf code-analyzer run \
               --workspace force-app \
               --severity-threshold 2
+
           elif [[ -s scan-files.txt ]]; then
+
             mapfile -t files < scan-files.txt
-            targets=$(IFS=,; echo "${files[*]}")
+
+            for file in "${files[@]}"; do
+              args+=(--workspace "$file")
+            done
+
             sf code-analyzer run \
-              --workspace "$targets" \
+              "${args[@]}" \
               --severity-threshold 2
+
           else
             echo "No changed Apex or LWC source files to validate."
           fi
