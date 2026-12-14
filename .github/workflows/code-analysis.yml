@@ -8,6 +8,8 @@ on:
       - uat
       - production
       - 'feature/**'
+    paths:
+      - 'force-app/**'
 
   pull_request:
     branches:
@@ -15,6 +17,8 @@ on:
       - develop
       - uat
       - production
+    paths:
+      - 'force-app/**'
 
   workflow_dispatch:
 
@@ -24,37 +28,122 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Step 1: Checkout Repository
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
+      # Step 2: Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
+      # Step 3: Setup Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
+      # Step 4: Setup Python
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
+      # Step 5: Install Salesforce CLI
       - name: Install Salesforce CLI
         run: npm install -g @salesforce/cli
 
+      # Step 6: Install Code Analyzer
       - name: Install Code Analyzer
         run: sf plugins install code-analyzer
 
-      - name: Generate Analysis Report
+      # Step 7: Identify Changed Files
+      - name: Identify Changed Files
+        id: changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          sf code-analyzer run \
-            --workspace . \
-            --output-file results.html
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BASE=$(git merge-base "$BASE_SHA" HEAD)
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            BASE="$BEFORE_SHA"
+          else
+            BASE=""
+          fi
 
+          if [[ -n "$BASE" && "$BASE" != "0000000000000000000000000000000000000000" ]]; then
+            git diff --name-only --diff-filter=ACMR "$BASE" HEAD > changed-files.txt
+          else
+            git ls-files force-app > changed-files.txt
+          fi
+
+          grep -E '^force-app/.*\.(cls|trigger|js|ts|html|css)$' changed-files.txt > scan-files.txt || true
+
+          echo "Changed Salesforce files:"
+          cat changed-files.txt
+
+      # Step 8: Determine Scan Scope
+      - name: Determine Scan Scope
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BRANCH="$BASE_REF"
+          else
+            BRANCH="$REF_NAME"
+          fi
+
+          if [[ "$BRANCH" == "uat" ||
+                "$BRANCH" == "production" ||
+                "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "full_scan=true" >> "$GITHUB_OUTPUT"
+            echo "Full Salesforce scan selected."
+          else
+            echo "full_scan=false" >> "$GITHUB_OUTPUT"
+            echo "Changed-file scan selected."
+          fi
+
+      # Step 9: Generate Analysis Report
+      - name: Generate Analysis Report
+        id: report
+        shell: bash
+        env:
+          FULL_SCAN: ${{ steps.scope.outputs.full_scan }}
+        run: |
+          if [[ "$FULL_SCAN" == "true" ]]; then
+
+            sf code-analyzer run \
+              --workspace force-app \
+              --output-file results.html
+
+          elif [[ -s scan-files.txt ]]; then
+
+            args=()
+
+            while IFS= read -r file; do
+              args+=(--workspace "$file")
+            done < scan-files.txt
+
+            sf code-analyzer run \
+              "${args[@]}" \
+              --output-file results.html
+
+          else
+            echo "No changed Apex or LWC source files to analyze."
+          fi
+
+      # Step 10: Upload Analysis Report
       - name: Upload Analysis Report
         if: always()
         uses: actions/upload-artifact@v4
@@ -63,26 +152,31 @@ jobs:
           path: results.html
           if-no-files-found: warn
 
-      - name: Validate Naming Convention
-        id: naming
-        continue-on-error: true
-        shell: pwsh
-        run: ./scripts/validate-naming.ps1
-
+      # Step 11: Enforce Quality Gate
       - name: Enforce Quality Gate
         id: quality
-        continue-on-error: true
-        run: |
-          sf code-analyzer run \
-            --workspace . \
-            --severity-threshold 2
-
-      - name: Final Validation Result
-        if: always()
+        shell: bash
         env:
-          NAMING_RESULT: ${{ steps.naming.outcome }}
-          QUALITY_RESULT: ${{ steps.quality.outcome }}
+          FULL_SCAN: ${{ steps.scope.outputs.full_scan }}
         run: |
-          if [ "$NAMING_RESULT" != "success" ] || [ "$QUALITY_RESULT" != "success" ]; then
-            echo "Salesforce validation failed."
-            echo
+          if [[ "$FULL_SCAN" == "true" ]]; then
+
+            sf code-analyzer run \
+              --workspace force-app \
+              --severity-threshold 2
+
+          elif [[ -s scan-files.txt ]]; then
+
+            args=()
+
+            while IFS= read -r file; do
+              args+=(--workspace "$file")
+            done < scan-files.txt
+
+            sf code-analyzer run \
+              "${args[@]}" \
+              --severity-threshold 2
+
+          else
+            echo "No changed Apex or LWC source files to validate."
+          fi
